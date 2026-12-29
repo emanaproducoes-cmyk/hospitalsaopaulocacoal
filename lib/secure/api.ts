@@ -35,6 +35,12 @@ const str = (v: unknown, max = 200) => (typeof v === 'string' ? v.trim().slice(0
 const emailOk = (e: string) => /^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(e);
 
 /* -------------------------- Proteções globais -------------------------- */
+// Domínios que nunca podem usar a API (cópias do site). Acrescente aqui se surgirem outras.
+const BLOCKED_HOSTS = ['gruposbla.com.br'];
+const ALLOWED_HOSTS = () => (process.env.HBSP_ALLOWED_ORIGINS || '')
+  .split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+  .map((h) => { try { return new URL(h.includes('://') ? h : 'https://' + h).host; } catch { return h; } });
+
 async function guard(req: Request, path: string): Promise<Response | null> {
   const ip = ipHash(req);
   if (tooMany(`all:${ip}`, 400, 5 * 60_000)) {
@@ -45,15 +51,24 @@ async function guard(req: Request, path: string): Promise<Response | null> {
     await securityEvent('forca-bruta-origem', 'alta', { ipHash: ip, detail: 'excesso de tentativas de login/cadastro de uma origem' });
     return fail(429, 'Muitas tentativas. Aguarde alguns minutos.');
   }
-  if (req.method !== 'GET') {
-    const origin = req.headers.get('origin');
-    const host = req.headers.get('x-forwarded-host') || req.headers.get('host');
-    let ok = false;
-    try { ok = !!origin && !!host && new URL(origin).host === host; } catch { ok = false; }
-    if (!ok) {
-      await securityEvent('origem-invalida', 'media', { ipHash: ip, detail: `requisição ${req.method} sem origem confiável (possível CSRF)` });
+  // Origem: só o próprio site (e os domínios listados em HBSP_ALLOWED_ORIGINS) pode falar com a API.
+  // Vale para leitura e escrita, para impedir que cópias do site usem este backend.
+  const origin = req.headers.get('origin');
+  const referer = req.headers.get('referer');
+  let urlHost = ''; try { urlHost = new URL(req.url).host; } catch { /* ignora */ }
+  const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || urlHost).toLowerCase();
+  const source = origin || referer;
+  if (source) {
+    let srcHost = '';
+    try { srcHost = new URL(source).host.toLowerCase(); } catch { srcHost = ''; }
+    const allowed = srcHost === host || ALLOWED_HOSTS().includes(srcHost);
+    if (!allowed || BLOCKED_HOSTS.some((b) => srcHost === b || srcHost.endsWith('.' + b))) {
+      await securityEvent(req.method === 'GET' ? 'origem-nao-autorizada-leitura' : 'origem-invalida', 'alta', { ipHash: ip, detail: `${req.method} /api/secure/${path} vindo de ${srcHost || 'origem desconhecida'}` });
       return fail(403, 'Origem não autorizada.');
     }
+  } else if (req.method !== 'GET') {
+    await securityEvent('origem-invalida', 'media', { ipHash: ip, detail: `${req.method} sem origem (possível CSRF)` });
+    return fail(403, 'Origem não autorizada.');
   }
   return null;
 }
