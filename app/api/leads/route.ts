@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { originBlock } from '@/lib/server/originGuard';
 import type { LeadEnvelope } from '@/lib/domain/types';
 import { deliver, rateLimited, validate } from '@/lib/server/leadHub';
 
@@ -7,6 +8,8 @@ export const dynamic = 'force-dynamic';
 
 /** POST /api/leads — porta única de entrada dos pedidos do site para o CRM. */
 export async function POST(req: Request) {
+  const blocked = originBlock(req);
+  if (blocked) return blocked;
   const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'local';
   if (rateLimited(ip)) return NextResponse.json({ ok: false, error: 'muitas tentativas, tente em alguns minutos' }, { status: 429 });
   let env: LeadEnvelope;

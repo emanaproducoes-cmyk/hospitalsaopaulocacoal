@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { originBlock } from '@/lib/server/originGuard';
 import { answer, type ChatMessage } from '@/lib/server/assistant';
 import { rateLimited } from '@/lib/server/leadHub';
 
@@ -7,6 +8,8 @@ export const dynamic = 'force-dynamic';
 
 /** POST /api/assistant — { messages: [{ role, content }] } → { reply, actions, redFlag, source } */
 export async function POST(req: Request) {
+  const blocked = originBlock(req);
+  if (blocked) return blocked;
   const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'local';
   if (rateLimited('chat:' + ip, 40, 10 * 60 * 1000)) return NextResponse.json({ error: 'muitas mensagens, aguarde alguns minutos' }, { status: 429 });
   let body: { messages?: ChatMessage[] };
